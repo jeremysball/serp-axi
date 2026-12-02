@@ -370,8 +370,9 @@ function defaultLadderBinCandidates(): string[] {
     // src/ in dev, dist/ when installed; both sit directly inside the package.
     const packageRoot = path.resolve(here, "..");
     return [
-      // The repo checkout keeps the Python tree inside the package, and a
-      // published package can too if ladder-cli ships with it.
+      // The launcher beside the Python tree. A repo checkout has it, and so
+      // does the published package, which ships the source and uv.lock with
+      // it (see ladder-cli/ladder-cli for how it gets an environment).
       path.join(packageRoot, "ladder-cli", "ladder-cli"),
       // Otherwise a ladder-cli installed beside this package.
       path.resolve(packageRoot, "..", "ladder-cli"),

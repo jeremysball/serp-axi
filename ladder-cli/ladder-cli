@@ -1,16 +1,55 @@
 #!/bin/sh
-# Repo-checkout launcher for the resident ladder CLI.
+# Launcher for the resident ladder CLI.
 #
-# serp-axi finds this file as <package>/ladder-cli/ladder-cli, so it works
-# without installing the project anywhere. A proper install still provides the
-# ladder-cli console script; this path exists for development and CI.
+# serp-axi finds this file as <package>/ladder-cli/ladder-cli. The npm package
+# ships it together with the Python source and uv.lock, so a plain
+# `npm install serp-axi` can scrape with --ladder and nothing is ever
+# published to PyPI.
+#
+# Two ways in, first match wins:
+#
+# 1. A repo checkout that ran `uv sync` has .venv/ beside this file. Use it
+#    directly: that is the environment the tests and the mutation gate run in.
+#
+# 2. Anything else, chiefly an npm install, has the source but no .venv. uv
+#    syncs an environment to the shipped uv.lock (--frozen: the lockfile is
+#    never re-resolved) without building the project itself
+#    (--no-install-project), and the source runs from here. The environment lives in the
+#    user's cache, not in the package, because a global npm install often
+#    leaves the package directory read-only, and its name carries a checksum
+#    of uv.lock, so two serp-axi versions never resync one environment back and
+#    forth. The first run downloads the dependencies (and a Python, if uv finds
+#    none that fits); later runs only check the environment is in sync.
+#
+# Either way only the base dependencies are installed, so rung 1 works and the
+# browser rungs need the `browsers` extra (see the README).
+#
+# PYTHONPATH is how the source is found in both cases; rung children inherit
+# it, since they start as `sys.executable -m ladder_cli`.
 set -e
 dir="$(cd "$(dirname "$0")" && pwd)"
-if [ ! -x "$dir/.venv/bin/python" ]; then
-  echo "ladder-cli: missing $dir/.venv/bin/python" >&2
-  echo "ladder-cli: run 'cd ladder-cli && uv sync' (or: uv venv .venv && uv pip install -e '.[test]')" >&2
-  exit 1
-fi
 PYTHONPATH="$dir${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONPATH
-exec "$dir/.venv/bin/python" -m ladder_cli "$@"
+
+if [ -x "$dir/.venv/bin/python" ]; then
+  exec "$dir/.venv/bin/python" -m ladder_cli "$@"
+fi
+
+if ! command -v uv >/dev/null 2>&1; then
+  echo "ladder-cli: needs uv to set up its Python environment, and uv is not on PATH" >&2
+  echo "ladder-cli: install uv (https://docs.astral.sh/uv/getting-started/installation/), or point SERP_AXI_LADDER_BIN at a ladder-cli" >&2
+  exit 1
+fi
+
+cache="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
+if [ -z "$cache" ]; then
+  echo "ladder-cli: neither XDG_CACHE_HOME nor HOME is set, so there is nowhere to keep its Python environment" >&2
+  exit 1
+fi
+lock="$(cksum < "$dir/uv.lock" | cut -d ' ' -f 1)"
+env="$cache/serp-axi/ladder-cli-$lock"
+# Sync, then exec the environment's Python rather than `uv run`: `uv run` only
+# grew --no-install-project in recent releases, and `uv sync` has had it for
+# far longer, so this works with the uv most people already have.
+UV_PROJECT_ENVIRONMENT="$env" uv sync --project "$dir" --frozen --no-install-project --quiet
+exec "$env/bin/python" -m ladder_cli "$@"
