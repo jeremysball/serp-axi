@@ -25,7 +25,12 @@
     "!dist/**/*.test.js",
     "!dist/error-assertions.js",
     "!dist/fixtures.js",
-    "!dist/live.js"
+    "!dist/live.js",
+    "ladder-cli/ladder-cli",
+    "ladder-cli/ladder_cli",
+    "ladder-cli/pyproject.toml",
+    "ladder-cli/uv.lock",
+    "!ladder-cli/**/__pycache__"
   ],
   "engines": {
     "node": ">=26"

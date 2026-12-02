@@ -16,6 +16,14 @@ Confirms it's on `PATH`:
 serp-axi --version
 ```
 
+The free `--ladder` scrape path also needs [uv](https://docs.astral.sh/uv/getting-started/installation/)
+on `PATH`. The npm package carries `ladder-cli`'s Python source and its
+`uv.lock`; the first `--ladder` run has uv build an environment from that
+lockfile under `$XDG_CACHE_HOME/serp-axi/` (else `~/.cache/serp-axi/`), and later
+runs reuse it. Nothing comes from PyPI under the `ladder-cli` name, and no
+`pip install` is needed. That environment holds rung 1 only; see
+[the ladder section](#in-progress-scraping-escalation-ladder) for the browser rungs.
+
 ## Quickstart
 
 Search for free through a SearXNG instance. No API key, no provider flag:
@@ -273,6 +281,14 @@ audio reCAPTCHA comes back `blocked` rather than being answered.
 ```
 serp-axi scrape https://example.com/article --ladder
 ```
+
+serp-axi starts the `ladder-cli` it finds first: `SERP_AXI_LADDER_BIN`, then the
+launcher shipped in the package (`ladder-cli/ladder-cli`), then a `ladder-cli`
+installed beside the package, then `PATH`. The shipped launcher runs a repo
+checkout's `ladder-cli/.venv` when `uv sync` has made one, and otherwise syncs
+the cached environment described under [Install](#install). It installs the base
+dependencies only, which is rung 1; the browser rungs need the `browsers` extra
+in an environment of your own, which `SERP_AXI_LADDER_BIN` can point at.
 
 ## Ladder flags
 
