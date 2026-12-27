@@ -3,6 +3,8 @@ name: release-please
 on:
   push:
     branches: [main]
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -14,9 +16,11 @@ concurrency:
 
 jobs:
   release-please:
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
@@ -27,15 +31,192 @@ jobs:
 
   publish:
     needs: release-please
-    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    if: >-
+      ${{
+        always() && (
+          (
+            github.event_name == 'push' &&
+            github.ref == 'refs/heads/main' &&
+            needs.release-please.result == 'success' &&
+            needs.release-please.outputs.release_created == 'true'
+          ) ||
+          (
+            github.event_name == 'release' &&
+            github.event.action == 'published' &&
+            needs.release-please.result == 'skipped' &&
+            startsWith(github.event.release.tag_name, 'v') &&
+            github.event.release.draft == false &&
+            github.event.release.prerelease == false &&
+            github.actor == 'jeremysball' &&
+            github.triggering_actor == 'jeremysball' &&
+            github.event.release.author.login == 'jeremysball'
+          )
+        )
+      }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write # required for npm trusted publishing (OIDC) -- no NPM_TOKEN needed
+    concurrency:
+      # Serialize every publish job across events and versions, and keep
+      # pending versions queued instead of replacing an older pending job.
+      group: ${{ github.workflow }}-publish
+      queue: max
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
+      - name: Validate release tag and commit
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "release" ]; then
+            tag="$EVENT_TAG"
+            manual=1
+          elif [ "$EVENT_NAME" = "push" ]; then
+            tag="$RELEASE_TAG"
+            manual=0
+          else
+            echo "release validation: unsupported event $EVENT_NAME" >&2
+            exit 1
+          fi
+
+          if ! version="$(jq -er .version package.json)"; then
+            echo "package.json must declare a version" >&2
+            exit 1
+          fi
+          if [ -z "$version" ]; then
+            echo "package.json version is empty" >&2
+            exit 1
+          fi
+
+          if [ "$manual" = "1" ] && ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "manual release tag must be strict stable semver vMAJOR.MINOR.PATCH: $tag" >&2
+            exit 1
+          fi
+
+          if [ "$tag" != "v$version" ]; then
+            echo "release tag $tag does not match package version $version" >&2
+            exit 1
+          fi
+
+          if ! event_sha="$(git rev-parse --verify "${EVENT_SHA:-}^{commit}" 2>/dev/null)"; then
+            echo "event commit ${EVENT_SHA:-} is not a commit" >&2
+            exit 1
+          fi
+          checkout_head="$(git rev-parse --verify "HEAD^{commit}")"
+          if [ "$checkout_head" != "$event_sha" ]; then
+            echo "checkout HEAD $checkout_head does not match event commit $event_sha" >&2
+            exit 1
+          fi
+
+          # Fetch the exact tag and fresh main from origin. A shallow checkout
+          # needs history so merge-base --is-ancestor can prove the tag is on main.
+          fetch_args=(--no-tags origin '+refs/heads/main:refs/remotes/origin/main' "+refs/tags/$tag:refs/tags/$tag")
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            fetch_args=(--no-tags --unshallow origin '+refs/heads/main:refs/remotes/origin/main' "+refs/tags/$tag:refs/tags/$tag")
+          fi
+          if ! git fetch "${fetch_args[@]}"; then
+            echo "could not fetch origin/main or tag $tag from origin" >&2
+            exit 1
+          fi
+
+          if ! tag_commit="$(git rev-parse --verify "refs/tags/$tag^{commit}" 2>/dev/null)"; then
+            echo "release tag $tag does not resolve to a commit" >&2
+            exit 1
+          fi
+          if [ "$tag_commit" != "$event_sha" ] || [ "$tag_commit" != "$checkout_head" ]; then
+            echo "release tag $tag resolves to $tag_commit, event commit is $event_sha, checkout HEAD is $checkout_head" >&2
+            exit 1
+          fi
+
+          origin_main="$(git rev-parse --verify "refs/remotes/origin/main^{commit}")"
+          if ! git merge-base --is-ancestor "$tag_commit" "$origin_main"; then
+            echo "release tag $tag resolves to $tag_commit, which is not reachable from freshly fetched origin/main $origin_main" >&2
+            exit 1
+          fi
+
+          echo "Validated release tag $tag at $tag_commit (reachable from origin/main $origin_main)"
+
+      # Preflight before setup: an already-published exact version skips every
+      # downstream step, including toolchain, npm ci, and apt/Bubblewrap.
+      # Older-version rollback and registry/format errors fail closed.
+      - name: Check registry for exact version
+        id: registry_check
+        run: |
+          set -euo pipefail
+
+          if ! version="$(jq -er .version package.json)"; then
+            echo "package.json must declare a version" >&2
+            exit 1
+          fi
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "registry preflight requires a strict stable package version: $version" >&2
+            exit 1
+          fi
+
+          response="$(curl --silent --show-error --max-time 30 --write-out $'\n%{http_code}' "https://registry.npmjs.org/serp-axi")"
+          status="${response##*$'\n'}"
+          body="${response%$'\n'*}"
+
+          if [ "$status" != "200" ]; then
+            echo "registry preflight for serp-axi@${version} failed: HTTP ${status}" >&2
+            exit 1
+          fi
+
+          if ! decision="$(printf '%s' "$body" | jq -er --arg version "$version" '
+            if (type != "object") or (.name != "serp-axi") or ((.versions | type) != "object") then
+              error("malformed registry response")
+            else
+              .versions as $versions
+              | ($version | split(".") | map(tonumber)) as $target
+              | (if ($versions | has($version)) then "skip"
+                 else
+                     ([ $versions | keys[]
+                        | select(test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))
+                        | { key: ., parts: (split(".") | map(tonumber)) } ]
+                      | max_by(.parts)) as $highest
+                     | if $highest == null then "reject:no-stable-history"
+                       elif $highest.parts > $target then "reject:\($highest.key)"
+                       else "publish"
+                       end
+                 end)
+            end
+          ' 2>/dev/null)"; then
+            echo "registry preflight for serp-axi@${version} failed: malformed or unexpected response" >&2
+            exit 1
+          fi
+
+          case "$decision" in
+            skip)
+              echo "serp-axi@${version} is already published; skipping npm publish"
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              ;;
+            publish)
+              echo "serp-axi@${version} is publishable"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              ;;
+             reject:no-stable-history)
+               echo "refusing to publish serp-axi@${version}: no published stable semver version history to rule out rollback" >&2
+               exit 1
+               ;;
+             reject:*)
+               echo "refusing to publish serp-axi@${version}: older than highest published stable version ${decision#reject:}" >&2
+               exit 1
+               ;;
+            *)
+              echo "registry preflight for serp-axi@${version} failed: unexpected decision ${decision}" >&2
+              exit 1
+              ;;
+          esac
+
       - name: Set up mise (reads .mise.toml for the pinned Node version)
+        if: steps.registry_check.outputs.publish == 'true'
         uses: jdx/mise-action@v2
 
       # release-please's own commit bumps package-lock.json's top-level
@@ -46,6 +227,7 @@ jobs:
       # cold one. Accepted tradeoff: this job runs once per release, not
       # on every push, so the cost of never getting an exact hit is low.
       - name: Cache npm dependencies
+        if: steps.registry_check.outputs.publish == 'true'
         uses: actions/cache@v4
         with:
           path: ~/.npm
@@ -54,7 +236,30 @@ jobs:
             ${{ runner.os }}-npm-
 
       - name: Install npm dependencies
+        if: steps.registry_check.outputs.publish == 'true'
         run: npm ci
+
+      - name: Install Bubblewrap for the mutation sandbox
+        if: steps.registry_check.outputs.publish == 'true'
+        # prepublishOnly runs npm run check, whose Python mutation-safety tests
+        # and mutation gate require bwrap and unprivileged user namespaces. Same
+        # prerequisite as check.yml.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+
+      - name: Verify mutation sandbox support
+        if: steps.registry_check.outputs.publish == 'true'
+        run: |
+          if ! command -v bwrap >/dev/null; then
+            printf '%s\n' 'Bubblewrap (bwrap) is required by the mutation safety tests.' >&2
+            exit 1
+          fi
+          if ! bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent --new-session --cap-drop ALL -- python3 -c 'print("mutation sandbox ready")'; then
+            printf '%s\n' 'Bubblewrap must support unprivileged user namespaces on this runner.' >&2
+            exit 1
+          fi
 
       # Trusted publishing (npm CLI >= 11.5.1, Node >= 22.14.0 -- .mise.toml
       # pins Node 26.5.1) exchanges this job's OIDC id-token for a
@@ -68,4 +273,5 @@ jobs:
       # needs one manual `npm publish` from an authenticated local session
       # before this job's OIDC exchange has anything to attach to.
       - name: Publish to npm
+        if: steps.registry_check.outputs.publish == 'true'
         run: npm publish
