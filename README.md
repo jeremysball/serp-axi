@@ -43,6 +43,25 @@ serp-axi search "climate policy" --provider serper
 serp-axi scrape https://example.com/article
 ```
 
+## Upgrading from 0.2.0
+
+1.0.0 has two breaking defaults:
+
+- Raw HTML is omitted from scrape output unless `--include-markup`,
+  `SERP_AXI_INCLUDE_MARKUP=1`, or `"includeMarkup": true` in the Bright Data
+  config asks for it. Omitted fields are named in `markupOmitted`.
+- Ladder protocol is now 4. Reinstall any `ladder-cli` outside the npm package
+  from the same revision as 1.0.0; protocol 3 children are refused at the ready
+  handshake.
+
+Character caps default to 1,200 characters per page, or 50,000 with `--full`;
+provider responses are bounded to 64 MiB decoded bytes. Both are configurable
+by flag, environment variable, or config file. The 1.0.0 npm package carries
+`ladder-cli`'s Python source and `uv.lock`; `--ladder` needs `uv` on `PATH` and
+builds a cached environment under `$XDG_CACHE_HOME/serp-axi/` (rung 1 only; see
+[the ladder section](#in-progress-scraping-escalation-ladder)). See
+[CHANGELOG.md](CHANGELOG.md) for the full migration details.
+
 ## Commands
 
 ### `search`
