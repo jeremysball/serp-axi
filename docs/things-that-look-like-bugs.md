@@ -736,7 +736,8 @@ match `v` plus the package version, and be reachable from the freshly fetched
 `origin/main` via `merge-base --is-ancestor` before tooling is installed. `main`
 may advance after the tag is cut; an exact version already on npm is an
 idempotent skip (`publish=false`), and publish jobs are serialized across
-versions. Validation fails closed rather than retagging, publishing stale or
+versions with `queue: max` so pending publishes are retained. Validation fails
+closed rather than retagging, publishing stale or
 off-`main` source, or rolling the registry back to an older version.
 
 **When this becomes a real bug:** if a valid tag at the event commit on `main`

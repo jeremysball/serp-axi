@@ -58,9 +58,10 @@ jobs:
       contents: read
       id-token: write # required for npm trusted publishing (OIDC) -- no NPM_TOKEN needed
     concurrency:
-      # Serialize every publish job, across events and versions, so an older
-      # version cannot pass the registry preflight while a newer one publishes.
+      # Serialize every publish job across events and versions, and keep
+      # pending versions queued instead of replacing an older pending job.
       group: ${{ github.workflow }}-publish
+      queue: max
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4

@@ -494,7 +494,8 @@ registry preflight then runs before tool setup: an exact version already on
 npm skips the publish, a version older than the highest published stable
 semver is refused, and registry errors, malformed responses, or missing
 published stable history fail closed. Publishing is serialized across
-versions. The publish job installs Bubblewrap and verifies the mutation sandbox
+versions with `queue: max`, so pending publishes wait instead of replacing one
+another. The publish job installs Bubblewrap and verifies the mutation sandbox
 before `npm publish`, because `prepublishOnly` runs the same
 `npm run check && npm run build` gate as CI.
 When the trusted publisher is not configured, a release has to be cut by hand:
