@@ -17,11 +17,10 @@ serp-axi --version
 ```
 
 The free `--ladder` scrape path also needs [uv](https://docs.astral.sh/uv/getting-started/installation/)
-on `PATH`. The registry's `serp-axi@0.2.0` predates #35 and ships only `dist/`
-and package metadata, so `--ladder` from that install fails with
-`ladder binary not found` unless `SERP_AXI_LADDER_BIN` points at a
-`ladder-cli`. Builds that include #35 carry `ladder-cli`'s Python source and its
-`uv.lock`; to install one from a `main` checkout, run
+on `PATH`. On a clean `PATH`, the registry's `serp-axi@0.2.0` lacks `ladder-cli`'s
+Python source, launcher, and `uv.lock`, so `--ladder` from that install fails
+with `ladder binary not found`. Builds that include #35 carry those files; to
+install one from a `main` checkout, run
 `npm ci && npm run build && npm install -g "$(npm pack --silent)"`.
 
 The first `--ladder` run has uv build an environment from that lockfile under
@@ -290,8 +289,8 @@ serp-axi scrape https://example.com/article --ladder
 
 serp-axi starts the `ladder-cli` it finds first: `SERP_AXI_LADDER_BIN`, then the
 launcher in the package (`ladder-cli/ladder-cli`, present in builds that
-include #35 and absent from the registry's 0.2.0; see [Install](#install)),
-then a `ladder-cli` installed beside the package, then `PATH`. The shipped launcher runs a repo
+include #35; see [Install](#install)), then a `ladder-cli` installed beside the
+package, then `PATH`. The shipped launcher runs a repo
 checkout's `ladder-cli/.venv` when `uv sync` has made one, and otherwise syncs
 the cached environment described under [Install](#install). It installs the base
 dependencies only, which is rung 1; the browser rungs need the `browsers` extra
