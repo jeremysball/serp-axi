@@ -486,10 +486,15 @@ non-draft, non-prerelease GitHub release published from `main` by
 `jeremysball` triggers the same `publish` job for its stable
 `v<package-version>` tag. The job checks that the tag matches the package
 version and points at the current `main` commit, then runs `npm publish`; it
-skips when that exact version is already on the registry. The publish job
-installs Bubblewrap and verifies the mutation sandbox before `npm publish`,
-because `prepublishOnly` runs the same `npm run check && npm run build` gate
-as CI. When the trusted publisher is not configured, a release has to be cut
+skips when that exact version is already on the registry. Validation fails
+closed when `main` moves after the tag is cut: the tag commit, the checked-out
+HEAD, and a freshly fetched `origin/main` must be the same commit before any
+tooling is installed. Coordinate a quiet `main` until validation completes; if
+`main` moves, stop and reassess with a new reviewed version rather than
+retagging or publishing stale source. The publish job installs Bubblewrap and
+verifies the mutation sandbox before `npm publish`, because `prepublishOnly`
+runs the same `npm run check && npm run build` gate as CI. When the trusted
+publisher is not configured, a release has to be cut
 by hand: bump the version in `package.json`, `package-lock.json`, and
 `.release-please-manifest.json`, run `npm run check` and `npm run build`, tag
 the merge commit, create the GitHub release, and run `npm publish` from an

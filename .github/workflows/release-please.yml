@@ -115,65 +115,19 @@ jobs:
           checkout_head="$(git rev-parse --verify "HEAD^{commit}")"
           origin_main="$(git rev-parse --verify "refs/remotes/origin/main^{commit}")"
 
+          # Fail closed when main moves after the tag is cut. This is deliberate
+          # owner policy: coordinate a quiet main until validation completes; if
+          # main moves, stop and reassess a new reviewed version rather than
+          # retagging or publishing stale source.
           if [ "$tag_commit" != "$checkout_head" ] || [ "$checkout_head" != "$origin_main" ]; then
-            echo "release tag $tag resolves to $tag_commit, checkout HEAD is $checkout_head, origin/main is $origin_main" >&2
+            echo "release tag $tag resolves to $tag_commit, checkout HEAD is $checkout_head, origin/main is $origin_main; main moved after tag validation (fail closed)" >&2
             exit 1
           fi
 
           echo "Validated release tag $tag at $tag_commit"
 
-      - name: Set up mise (reads .mise.toml for the pinned Node version)
-        uses: jdx/mise-action@v2
-
-      # release-please's own commit bumps package-lock.json's top-level
-      # "version" field on every release, so this job's key changes on
-      # every real run and the primary cache entry never hits -- only the
-      # restore-keys prefix fallback below ever does, giving a partial
-      # (still useful) restore of npm's download cache rather than a full
-      # cold one. Accepted tradeoff: this job runs once per release, not
-      # on every push, so the cost of never getting an exact hit is low.
-      - name: Cache npm dependencies
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: ${{ runner.os }}-npm-${{ hashFiles('package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-npm-
-
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Install Bubblewrap for the mutation sandbox
-        # prepublishOnly runs npm run check, whose Python mutation-safety tests
-        # and mutation gate require bwrap and unprivileged user namespaces. Same
-        # prerequisite as check.yml.
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
-
-      - name: Verify mutation sandbox support
-        run: |
-          if ! command -v bwrap >/dev/null; then
-            printf '%s\n' 'Bubblewrap (bwrap) is required by the mutation safety tests.' >&2
-            exit 1
-          fi
-          if ! bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent --new-session --cap-drop ALL -- python3 -c 'print("mutation sandbox ready")'; then
-            printf '%s\n' 'Bubblewrap must support unprivileged user namespaces on this runner.' >&2
-            exit 1
-          fi
-
-      # Trusted publishing (npm CLI >= 11.5.1, Node >= 22.14.0 -- .mise.toml
-      # pins Node 26.5.1) exchanges this job's OIDC id-token for a
-      # short-lived npm publish token; no NPM_TOKEN secret, no ~/.npmrc auth
-      # line, and npm auto-attaches provenance. Requires a trusted publisher
-      # configured on npmjs.com for this package (Settings > Publishing
-      # access > Trusted Publisher > GitHub Actions), pointing at
-      # jeremysball/serp-axi and this workflow's filename. npmjs.com can
-      # only configure a trusted publisher for a package that already
-      # exists, so the very first publish of a brand-new package name still
-      # needs one manual `npm publish` from an authenticated local session
-      # before this job's OIDC exchange has anything to attach to.
+      # Preflight before setup: an already-published exact version skips every
+      # downstream step, including toolchain, npm ci, and apt/Bubblewrap.
       - name: Check registry for exact version
         id: registry_check
         run: |
@@ -199,6 +153,63 @@ jobs:
               ;;
           esac
 
+      - name: Set up mise (reads .mise.toml for the pinned Node version)
+        if: steps.registry_check.outputs.publish == 'true'
+        uses: jdx/mise-action@v2
+
+      # release-please's own commit bumps package-lock.json's top-level
+      # "version" field on every release, so this job's key changes on
+      # every real run and the primary cache entry never hits -- only the
+      # restore-keys prefix fallback below ever does, giving a partial
+      # (still useful) restore of npm's download cache rather than a full
+      # cold one. Accepted tradeoff: this job runs once per release, not
+      # on every push, so the cost of never getting an exact hit is low.
+      - name: Cache npm dependencies
+        if: steps.registry_check.outputs.publish == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
+
+      - name: Install npm dependencies
+        if: steps.registry_check.outputs.publish == 'true'
+        run: npm ci
+
+      - name: Install Bubblewrap for the mutation sandbox
+        if: steps.registry_check.outputs.publish == 'true'
+        # prepublishOnly runs npm run check, whose Python mutation-safety tests
+        # and mutation gate require bwrap and unprivileged user namespaces. Same
+        # prerequisite as check.yml.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+
+      - name: Verify mutation sandbox support
+        if: steps.registry_check.outputs.publish == 'true'
+        run: |
+          if ! command -v bwrap >/dev/null; then
+            printf '%s\n' 'Bubblewrap (bwrap) is required by the mutation safety tests.' >&2
+            exit 1
+          fi
+          if ! bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent --new-session --cap-drop ALL -- python3 -c 'print("mutation sandbox ready")'; then
+            printf '%s\n' 'Bubblewrap must support unprivileged user namespaces on this runner.' >&2
+            exit 1
+          fi
+
+      # Trusted publishing (npm CLI >= 11.5.1, Node >= 22.14.0 -- .mise.toml
+      # pins Node 26.5.1) exchanges this job's OIDC id-token for a
+      # short-lived npm publish token; no NPM_TOKEN secret, no ~/.npmrc auth
+      # line, and npm auto-attaches provenance. Requires a trusted publisher
+      # configured on npmjs.com for this package (Settings > Publishing
+      # access > Trusted Publisher > GitHub Actions), pointing at
+      # jeremysball/serp-axi and this workflow's filename. npmjs.com can
+      # only configure a trusted publisher for a package that already
+      # exists, so the very first publish of a brand-new package name still
+      # needs one manual `npm publish` from an authenticated local session
+      # before this job's OIDC exchange has anything to attach to.
       - name: Publish to npm
         if: steps.registry_check.outputs.publish == 'true'
         run: npm publish

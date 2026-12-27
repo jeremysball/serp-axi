@@ -720,3 +720,21 @@ the shared list in `scripts/env-prefixes.mjs`, which both the script and
 `src/searxng.test.ts` import), if a shell-sensitive test is not selected by the
 import graph, or if the script reports a clean run after finding no names or no
 test files to run (it exits 2 instead).
+
+## A release publish fails closed when `main` moves after the tag is cut
+
+**What you see:** the release publish job exits 1 with `main moved after tag
+validation (fail closed)` even though the tag and its commit are valid, because
+`origin/main` advanced after the tag was created.
+
+**Why:** the publish job deliberately requires the tag commit, the checked-out
+HEAD, and a freshly fetched `origin/main` to be the same commit before it
+installs tooling. A tag that is merely an ancestor of `main` could publish stale
+source while newer commits sit unreviewed or unchecked on `main`. Coordinate a
+quiet `main` until validation completes; if `main` moves, stop and reassess with
+a new reviewed version rather than retagging or publishing stale source. This
+fail-closed stale-tip check is intentional owner policy, not a bug.
+
+**When this becomes a real bug:** if validation accepts an ancestor/stale tag
+instead of the exact tag/HEAD/`origin/main` commit, or if any tool install or
+publish step runs after the mismatch.
