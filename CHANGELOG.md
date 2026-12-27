@@ -18,16 +18,18 @@ First stable release. Includes the breaking changes from #30 and #34.
   `ladder-cli` outside the npm package from the same revision as serp-axi.
 - Every provider response is bounded by a decoded-byte cap (#34), default
   67,108,864 bytes (64 MiB): `--max-response-bytes`,
-  `SERP_AXI_MAX_RESPONSE_BYTES`, or the `maxResponseBytes` config key. A body
-  over the cap fails the run instead of returning partial content. An error
-  response quoted in a CLI message stays bounded to 64 KiB.
+  `SERP_AXI_MAX_RESPONSE_BYTES`, or the `maxResponseBytes` config key (the
+  config key is read for `scrape` and `search --provider searxng`; other search
+  providers ignore the config file). A body over the cap fails the run instead
+  of returning partial content. An error response quoted in a CLI message
+  stays bounded to 64 KiB.
 - The npm package carries `ladder-cli`'s launcher, Python source, and
   `uv.lock` (#35). `--ladder` needs `uv` on `PATH` and builds a cached
   environment from the lockfile under `$XDG_CACHE_HOME/serp-axi/` (else
   `~/.cache/serp-axi/`), holding rung 1's base dependencies only. Browser
   rungs need the `browsers` extra in an environment pointed to by
-  `SERP_AXI_LADDER_BIN`. Nothing is published to PyPI under the `ladder-cli`
-  name.
+  `SERP_AXI_LADDER_BIN`. This project's `ladder-cli` is bundled in the npm
+  package and is not installed from PyPI; no `pip install` is needed.
 
 ### Scrape and character limits
 

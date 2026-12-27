@@ -20,8 +20,9 @@ The free `--ladder` scrape path also needs [uv](https://docs.astral.sh/uv/gettin
 on `PATH`. The npm package carries `ladder-cli`'s Python source and its
 `uv.lock`; the first `--ladder` run has uv build an environment from that
 lockfile under `$XDG_CACHE_HOME/serp-axi/` (else `~/.cache/serp-axi/`), and later
-runs reuse it. Nothing comes from PyPI under the `ladder-cli` name, and no
-`pip install` is needed. That environment holds rung 1 only; see
+runs reuse it. This project's `ladder-cli` is bundled in the package and is not
+installed from PyPI; no `pip install` is needed. That environment holds rung 1
+only; see
 [the ladder section](#in-progress-scraping-escalation-ladder) for the browser rungs.
 
 ## Quickstart
@@ -55,12 +56,17 @@ serp-axi scrape https://example.com/article
   handshake.
 
 Character caps default to 1,200 characters per page, or 50,000 with `--full`;
-provider responses are bounded to 64 MiB decoded bytes. Both are configurable
-by flag, environment variable, or config file. The 1.0.0 npm package carries
-`ladder-cli`'s Python source and `uv.lock`; `--ladder` needs `uv` on `PATH` and
-builds a cached environment under `$XDG_CACHE_HOME/serp-axi/` (rung 1 only; see
+provider responses are bounded to 64 MiB decoded bytes. The caps and
+`--max-response-bytes` can be set by flag, environment variable, or config
+file; the `maxResponseBytes` config key is read by `scrape` and
+`search --provider searxng` only (other search providers ignore the config
+file). The 1.0.0 npm package carries `ladder-cli`'s launcher, Python source,
+and `uv.lock`; this project's `ladder-cli` is bundled, not installed from
+PyPI. `--ladder` needs `uv` on `PATH` and builds a cached environment under
+`$XDG_CACHE_HOME/serp-axi/` (rung 1 only; see
 [the ladder section](#in-progress-scraping-escalation-ladder)). See
-[CHANGELOG.md](CHANGELOG.md) for the full migration details.
+[CHANGELOG.md](https://github.com/jeremysball/serp-axi/blob/main/CHANGELOG.md)
+for the full migration details.
 
 ## Commands
 
