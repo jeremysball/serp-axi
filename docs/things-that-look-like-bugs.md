@@ -720,3 +720,26 @@ the shared list in `scripts/env-prefixes.mjs`, which both the script and
 `src/searxng.test.ts` import), if a shell-sensitive test is not selected by the
 import graph, or if the script reports a clean run after finding no names or no
 test files to run (it exits 2 instead).
+
+## A release publish refuses a moved, deleted, or off-`main` release tag
+
+**What you see:** the release publish job exits 1 during validation when the
+release tag was moved or deleted on origin, points to a commit not reachable
+from the freshly fetched `origin/main`, or does not match the immutable event
+commit (`github.sha`), checked-out HEAD, and `v` plus the package version.
+During registry preflight it also exits 1 when the package version is older
+than the highest published stable semver, or when the registry returns an error,
+malformed response, or no published stable semver history.
+
+**Why:** the tag must identify the immutable event commit and checked-out HEAD,
+match `v` plus the package version, and be reachable from the freshly fetched
+`origin/main` via `merge-base --is-ancestor` before tooling is installed. `main`
+may advance after the tag is cut; an exact version already on npm is an
+idempotent skip (`publish=false`), and publish jobs are serialized across
+versions with `queue: max` so pending publishes are retained. Validation fails
+closed rather than retagging, publishing stale or
+off-`main` source, or rolling the registry back to an older version.
+
+**When this becomes a real bug:** if a valid tag at the event commit on `main`
+history is rejected, or if a moved, deleted, or off-`main` tag or older version
+is published, or if registry errors or malformed responses allow `publish=true`.
