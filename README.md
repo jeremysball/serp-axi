@@ -484,18 +484,21 @@ Two maintainer steps remain before release-please can publish on its own:
 The trusted publisher also lets the workflow publish without a PAT: a
 non-draft, non-prerelease GitHub release published from `main` by
 `jeremysball` triggers the same `publish` job for its stable
-`v<package-version>` tag. The job checks that the tag matches the package
-version and points at the current `main` commit, then runs `npm publish`; it
-skips when that exact version is already on the registry. Validation fails
-closed when `main` moves after the tag is cut: the tag commit, the checked-out
-HEAD, and a freshly fetched `origin/main` must be the same commit before any
-tooling is installed. Coordinate a quiet `main` until validation completes; if
-`main` moves, stop and reassess with a new reviewed version rather than
-retagging or publishing stale source. The publish job installs Bubblewrap and
-verifies the mutation sandbox before `npm publish`, because `prepublishOnly`
-runs the same `npm run check && npm run build` gate as CI. When the trusted
-publisher is not configured, a release has to be cut
-by hand: bump the version in `package.json`, `package-lock.json`, and
+`v<package-version>` tag. Before installing tooling, validation fetches the
+tag and `origin/main` from origin and requires the dereferenced tag commit to
+equal the event commit (`github.sha`) and checked-out HEAD, the tag to equal
+`v` plus the package version, and the tag commit to be reachable from the
+freshly fetched `origin/main` (`merge-base --is-ancestor`). `main` may advance
+after the tag is cut; a moved, deleted, or off-`main` tag is rejected. The
+registry preflight then runs before tool setup: an exact version already on
+npm skips the publish, a version older than the highest published stable
+semver is refused, and registry errors, malformed responses, or missing
+published stable history fail closed. Publishing is serialized across
+versions. The publish job installs Bubblewrap and verifies the mutation sandbox
+before `npm publish`, because `prepublishOnly` runs the same
+`npm run check && npm run build` gate as CI.
+When the trusted publisher is not configured, a release has to be cut by hand:
+bump the version in `package.json`, `package-lock.json`, and
 `.release-please-manifest.json`, run `npm run check` and `npm run build`, tag
 the merge commit, create the GitHub release, and run `npm publish` from an
 authenticated session.

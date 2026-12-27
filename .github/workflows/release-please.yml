@@ -58,9 +58,9 @@ jobs:
       contents: read
       id-token: write # required for npm trusted publishing (OIDC) -- no NPM_TOKEN needed
     concurrency:
-      # Serialize both events that can publish one commit: push main with
-      # release_created=true and a release published for that same SHA.
-      group: ${{ github.workflow }}-publish-${{ github.sha }}
+      # Serialize every publish job, across events and versions, so an older
+      # version cannot pass the registry preflight while a newer one publishes.
+      group: ${{ github.workflow }}-publish
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -70,6 +70,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_TAG: ${{ github.event.release.tag_name }}
           RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+          EVENT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
 
@@ -103,52 +104,112 @@ jobs:
             exit 1
           fi
 
-          # No event input is evaluated by the shell; fetch only main and this tag.
-          if ! git fetch --no-tags origin \
-              '+refs/heads/main:refs/remotes/origin/main' \
-              "+refs/tags/$tag:refs/tags/$tag"; then
+          if ! event_sha="$(git rev-parse --verify "${EVENT_SHA:-}^{commit}" 2>/dev/null)"; then
+            echo "event commit ${EVENT_SHA:-} is not a commit" >&2
+            exit 1
+          fi
+          checkout_head="$(git rev-parse --verify "HEAD^{commit}")"
+          if [ "$checkout_head" != "$event_sha" ]; then
+            echo "checkout HEAD $checkout_head does not match event commit $event_sha" >&2
+            exit 1
+          fi
+
+          # Fetch the exact tag and fresh main from origin. A shallow checkout
+          # needs history so merge-base --is-ancestor can prove the tag is on main.
+          fetch_args=(--no-tags origin '+refs/heads/main:refs/remotes/origin/main' "+refs/tags/$tag:refs/tags/$tag")
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            fetch_args=(--no-tags --unshallow origin '+refs/heads/main:refs/remotes/origin/main' "+refs/tags/$tag:refs/tags/$tag")
+          fi
+          if ! git fetch "${fetch_args[@]}"; then
             echo "could not fetch origin/main or tag $tag from origin" >&2
             exit 1
           fi
 
-          tag_commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
-          checkout_head="$(git rev-parse --verify "HEAD^{commit}")"
-          origin_main="$(git rev-parse --verify "refs/remotes/origin/main^{commit}")"
-
-          # Fail closed when main moves after the tag is cut. This is deliberate
-          # owner policy: coordinate a quiet main until validation completes; if
-          # main moves, stop and reassess a new reviewed version rather than
-          # retagging or publishing stale source.
-          if [ "$tag_commit" != "$checkout_head" ] || [ "$checkout_head" != "$origin_main" ]; then
-            echo "release tag $tag resolves to $tag_commit, checkout HEAD is $checkout_head, origin/main is $origin_main; main moved after tag validation (fail closed)" >&2
+          if ! tag_commit="$(git rev-parse --verify "refs/tags/$tag^{commit}" 2>/dev/null)"; then
+            echo "release tag $tag does not resolve to a commit" >&2
+            exit 1
+          fi
+          if [ "$tag_commit" != "$event_sha" ] || [ "$tag_commit" != "$checkout_head" ]; then
+            echo "release tag $tag resolves to $tag_commit, event commit is $event_sha, checkout HEAD is $checkout_head" >&2
             exit 1
           fi
 
-          echo "Validated release tag $tag at $tag_commit"
+          origin_main="$(git rev-parse --verify "refs/remotes/origin/main^{commit}")"
+          if ! git merge-base --is-ancestor "$tag_commit" "$origin_main"; then
+            echo "release tag $tag resolves to $tag_commit, which is not reachable from freshly fetched origin/main $origin_main" >&2
+            exit 1
+          fi
+
+          echo "Validated release tag $tag at $tag_commit (reachable from origin/main $origin_main)"
 
       # Preflight before setup: an already-published exact version skips every
       # downstream step, including toolchain, npm ci, and apt/Bubblewrap.
+      # Older-version rollback and registry/format errors fail closed.
       - name: Check registry for exact version
         id: registry_check
         run: |
           set -euo pipefail
-          version="$(jq -er .version package.json)"
-          if [ -z "$version" ]; then
-            echo "package.json version is empty" >&2
+
+          if ! version="$(jq -er .version package.json)"; then
+            echo "package.json must declare a version" >&2
             exit 1
           fi
-          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 30 "https://registry.npmjs.org/serp-axi/${version}")"
-          case "$status" in
-            200)
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "registry preflight requires a strict stable package version: $version" >&2
+            exit 1
+          fi
+
+          response="$(curl --silent --show-error --max-time 30 --write-out $'\n%{http_code}' "https://registry.npmjs.org/serp-axi")"
+          status="${response##*$'\n'}"
+          body="${response%$'\n'*}"
+
+          if [ "$status" != "200" ]; then
+            echo "registry preflight for serp-axi@${version} failed: HTTP ${status}" >&2
+            exit 1
+          fi
+
+          if ! decision="$(printf '%s' "$body" | jq -er --arg version "$version" '
+            if (type != "object") or (.name != "serp-axi") or ((.versions | type) != "object") then
+              error("malformed registry response")
+            else
+              .versions as $versions
+              | ($version | split(".") | map(tonumber)) as $target
+              | (if ($versions | has($version)) then "skip"
+                 else
+                     ([ $versions | keys[]
+                        | select(test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))
+                        | { key: ., parts: (split(".") | map(tonumber)) } ]
+                      | max_by(.parts)) as $highest
+                     | if $highest == null then "reject:no-stable-history"
+                       elif $highest.parts > $target then "reject:\($highest.key)"
+                       else "publish"
+                       end
+                 end)
+            end
+          ' 2>/dev/null)"; then
+            echo "registry preflight for serp-axi@${version} failed: malformed or unexpected response" >&2
+            exit 1
+          fi
+
+          case "$decision" in
+            skip)
               echo "serp-axi@${version} is already published; skipping npm publish"
               echo "publish=false" >> "$GITHUB_OUTPUT"
               ;;
-            404)
-              echo "serp-axi@${version} is not on the registry"
+            publish)
+              echo "serp-axi@${version} is publishable"
               echo "publish=true" >> "$GITHUB_OUTPUT"
               ;;
+             reject:no-stable-history)
+               echo "refusing to publish serp-axi@${version}: no published stable semver version history to rule out rollback" >&2
+               exit 1
+               ;;
+             reject:*)
+               echo "refusing to publish serp-axi@${version}: older than highest published stable version ${decision#reject:}" >&2
+               exit 1
+               ;;
             *)
-              echo "registry check for serp-axi@${version} failed: HTTP ${status}" >&2
+              echo "registry preflight for serp-axi@${version} failed: unexpected decision ${decision}" >&2
               exit 1
               ;;
           esac
