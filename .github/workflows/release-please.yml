@@ -3,6 +3,8 @@ name: release-please
 on:
   push:
     branches: [main]
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -14,9 +16,11 @@ concurrency:
 
 jobs:
   release-please:
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
@@ -27,13 +31,96 @@ jobs:
 
   publish:
     needs: release-please
-    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    if: >-
+      ${{
+        always() && (
+          (
+            github.event_name == 'push' &&
+            github.ref == 'refs/heads/main' &&
+            needs.release-please.result == 'success' &&
+            needs.release-please.outputs.release_created == 'true'
+          ) ||
+          (
+            github.event_name == 'release' &&
+            github.event.action == 'published' &&
+            needs.release-please.result == 'skipped' &&
+            startsWith(github.event.release.tag_name, 'v') &&
+            github.event.release.draft == false &&
+            github.event.release.prerelease == false &&
+            github.actor == 'jeremysball' &&
+            github.triggering_actor == 'jeremysball' &&
+            github.event.release.author.login == 'jeremysball'
+          )
+        )
+      }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write # required for npm trusted publishing (OIDC) -- no NPM_TOKEN needed
+    concurrency:
+      # Serialize both events that can publish one commit: push main with
+      # release_created=true and a release published for that same SHA.
+      group: ${{ github.workflow }}-publish-${{ github.sha }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate release tag and commit
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "release" ]; then
+            tag="$EVENT_TAG"
+            manual=1
+          elif [ "$EVENT_NAME" = "push" ]; then
+            tag="$RELEASE_TAG"
+            manual=0
+          else
+            echo "release validation: unsupported event $EVENT_NAME" >&2
+            exit 1
+          fi
+
+          if ! version="$(jq -er .version package.json)"; then
+            echo "package.json must declare a version" >&2
+            exit 1
+          fi
+          if [ -z "$version" ]; then
+            echo "package.json version is empty" >&2
+            exit 1
+          fi
+
+          if [ "$manual" = "1" ] && ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "manual release tag must be strict stable semver vMAJOR.MINOR.PATCH: $tag" >&2
+            exit 1
+          fi
+
+          if [ "$tag" != "v$version" ]; then
+            echo "release tag $tag does not match package version $version" >&2
+            exit 1
+          fi
+
+          # No event input is evaluated by the shell; fetch only main and this tag.
+          if ! git fetch --no-tags origin \
+              '+refs/heads/main:refs/remotes/origin/main' \
+              "+refs/tags/$tag:refs/tags/$tag"; then
+            echo "could not fetch origin/main or tag $tag from origin" >&2
+            exit 1
+          fi
+
+          tag_commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+          checkout_head="$(git rev-parse --verify "HEAD^{commit}")"
+          origin_main="$(git rev-parse --verify "refs/remotes/origin/main^{commit}")"
+
+          if [ "$tag_commit" != "$checkout_head" ] || [ "$checkout_head" != "$origin_main" ]; then
+            echo "release tag $tag resolves to $tag_commit, checkout HEAD is $checkout_head, origin/main is $origin_main" >&2
+            exit 1
+          fi
+
+          echo "Validated release tag $tag at $tag_commit"
 
       - name: Set up mise (reads .mise.toml for the pinned Node version)
         uses: jdx/mise-action@v2
@@ -56,6 +143,26 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Install Bubblewrap for the mutation sandbox
+        # prepublishOnly runs npm run check, whose Python mutation-safety tests
+        # and mutation gate require bwrap and unprivileged user namespaces. Same
+        # prerequisite as check.yml.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+
+      - name: Verify mutation sandbox support
+        run: |
+          if ! command -v bwrap >/dev/null; then
+            printf '%s\n' 'Bubblewrap (bwrap) is required by the mutation safety tests.' >&2
+            exit 1
+          fi
+          if ! bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent --new-session --cap-drop ALL -- python3 -c 'print("mutation sandbox ready")'; then
+            printf '%s\n' 'Bubblewrap must support unprivileged user namespaces on this runner.' >&2
+            exit 1
+          fi
+
       # Trusted publishing (npm CLI >= 11.5.1, Node >= 22.14.0 -- .mise.toml
       # pins Node 26.5.1) exchanges this job's OIDC id-token for a
       # short-lived npm publish token; no NPM_TOKEN secret, no ~/.npmrc auth
@@ -67,5 +174,31 @@ jobs:
       # exists, so the very first publish of a brand-new package name still
       # needs one manual `npm publish` from an authenticated local session
       # before this job's OIDC exchange has anything to attach to.
+      - name: Check registry for exact version
+        id: registry_check
+        run: |
+          set -euo pipefail
+          version="$(jq -er .version package.json)"
+          if [ -z "$version" ]; then
+            echo "package.json version is empty" >&2
+            exit 1
+          fi
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --max-time 30 "https://registry.npmjs.org/serp-axi/${version}")"
+          case "$status" in
+            200)
+              echo "serp-axi@${version} is already published; skipping npm publish"
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              echo "serp-axi@${version} is not on the registry"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "registry check for serp-axi@${version} failed: HTTP ${status}" >&2
+              exit 1
+              ;;
+          esac
+
       - name: Publish to npm
+        if: steps.registry_check.outputs.publish == 'true'
         run: npm publish

@@ -474,17 +474,26 @@ The 0.2.0 release was also tagged and published by hand, because the
 `RELEASE_PLEASE_TOKEN` secret in this repository was rejected with
 `Bad credentials` on every run since the workflow landed.
 
-Two maintainer steps remain before the workflow can publish on its own:
+Two maintainer steps remain before release-please can publish on its own:
 
 - Replace the `RELEASE_PLEASE_TOKEN` secret with a credential GitHub accepts.
 - Configure the trusted publisher on npmjs.com: the package's Settings,
   Publishing access, Trusted Publisher, pointing at `jeremysball/serp-axi`
   and `.github/workflows/release-please.yml`.
 
-Until both are done, releases have to be cut manually: bump the version in
-`package.json`, `package-lock.json`, and `.release-please-manifest.json`, run
-`npm run check` and `npm run build`, tag the merge commit, create the GitHub
-release, and run `npm publish` from an authenticated session.
+The trusted publisher also lets the workflow publish without a PAT: a
+non-draft, non-prerelease GitHub release published from `main` by
+`jeremysball` triggers the same `publish` job for its stable
+`v<package-version>` tag. The job checks that the tag matches the package
+version and points at the current `main` commit, then runs `npm publish`; it
+skips when that exact version is already on the registry. The publish job
+installs Bubblewrap and verifies the mutation sandbox before `npm publish`,
+because `prepublishOnly` runs the same `npm run check && npm run build` gate
+as CI. When the trusted publisher is not configured, a release has to be cut
+by hand: bump the version in `package.json`, `package-lock.json`, and
+`.release-please-manifest.json`, run `npm run check` and `npm run build`, tag
+the merge commit, create the GitHub release, and run `npm publish` from an
+authenticated session.
 
 ## Status
 
